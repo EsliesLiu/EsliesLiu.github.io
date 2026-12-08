@@ -236,6 +236,8 @@ export default function PracticeApp() {
   // 完整文档（含 updatedAt）放 ref，避免每次按键触发无关重渲染
   const docRef = useRef<ProgressDoc>(initialDoc);
   const pusherRef = useRef(createDebouncedPusher());
+  // 右侧内容区是独立滚动容器，切章时要手动滚回顶部
+  const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -339,6 +341,8 @@ export default function PracticeApp() {
     setQuiz(null);
     setAnswerShown(false);
     setSidebarOpen(false);
+    // 侧栏切章后，右侧仍停留在上一章的滚动位置，这里强制回到顶部
+    contentRef.current?.scrollTo({ top: 0 });
   }
 
   function switchMode(next: Mode) {
@@ -450,7 +454,7 @@ export default function PracticeApp() {
             ))}
           </div>
         </div>
-        <div className="content">
+        <div className="content" ref={contentRef}>
           {mode === 'study' && (
             <StudyView
               title={headerText}
