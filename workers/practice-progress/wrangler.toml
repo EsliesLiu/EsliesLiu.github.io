@@ -1,0 +1,16 @@
+# 案例分析进度同步 Worker。部署见同目录 README。
+name = "practice-progress"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+# 账号子域已是 zisi941117 → https://practice-progress.zisi941117.workers.dev
+workers_dev = true
+preview_urls = true
+
+[[kv_namespaces]]
+binding = "PROGRESS"
+id = "0df634b5a242457bb308432f24a93ab2"
+preview_id = "7c97ebe5bda14937a1ce0686d87e2725"
+
+# Secret（不要写进本文件）：
+#   npx wrangler secret put PASS_DIGEST
+# 值等于前端 PracticeApp 里的 PASS_DIGEST（练习口令的 SHA-256 hex）。

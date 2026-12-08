@@ -1,12 +1,31 @@
 /**
  * 高项案例背诵。结构跟原页面一致：侧栏章节、学习、测验、统计。
  * 题库单独拆包，密码不对就不请求，页面源码里也不放明文。
+ * 进度：localStorage 缓存 + 可选 Cloudflare Worker 多设备同步。
  */
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import './practice.css';
+import {
+  createDebouncedPusher,
+  loadLocalDoc,
+  readAuthPassword,
+  rememberAuthPassword,
+  saveLocalDoc,
+  syncEnabled,
+  syncNow,
+  type ProgressDoc,
+  type Status,
+} from './progressSync';
 
-type Status = 'unlearned' | 'mastered' | 'review';
 type Mode = 'study' | 'quiz' | 'stats';
+type SyncUi = 'off' | 'syncing' | 'ok' | 'error';
 
 interface PracticeQA {
   number: number;
@@ -43,29 +62,14 @@ interface QuizState {
   review: number;
 }
 
-const PROGRESS_KEY = 'practice_progress';
 const SESSION_KEY = 'practice_unlock';
 /** 口令的 SHA-256。源码里只留摘要，对不上就不会去拉题库。 */
 const PASS_DIGEST = 'e6b1481390ce1021a071af8be8fbb5f3dcbe2748a5fbd28cbf6252295f979633';
+/** 前台标签页定时拉远端的间隔；后台暂停以省电 */
+const SYNC_POLL_MS = 30_000;
 
 function statusKey(chId: number, num: number) {
   return `${chId}_${num}`;
-}
-
-function loadProgress(): Record<string, Status> {
-  if (typeof localStorage === 'undefined') return {};
-  try {
-    const raw = localStorage.getItem(PROGRESS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const next: Record<string, Status> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (value === 'mastered' || value === 'review' || value === 'unlearned') next[key] = value;
-    }
-    return next;
-  } catch {
-    return {};
-  }
 }
 
 async function sha256(text: string) {
@@ -179,6 +183,8 @@ function PasswordGate({ onUnlock }: { onUnlock: (data: PracticeData) => void }) 
         return;
       }
       const exam = await loadExam();
+      // 明文口令只进 sessionStorage，供 Worker Bearer；摘要继续用于「本页已解锁」标记
+      rememberAuthPassword(password.trim());
       try {
         sessionStorage.setItem(SESSION_KEY, PASS_DIGEST);
       } catch {
@@ -222,16 +228,26 @@ export default function PracticeApp() {
   const [mode, setMode] = useState<Mode>('study');
   const [chapterId, setChapterId] = useState(-1);
   const [query, setQuery] = useState('');
-  const [progress, setProgress] = useState<Record<string, Status>>(loadProgress);
+  const initialDoc = useMemo(() => loadLocalDoc(), []);
+  const [progress, setProgress] = useState<Record<string, Status>>(() => initialDoc.items);
+  const [syncUi, setSyncUi] = useState<SyncUi>(() => (syncEnabled() ? 'syncing' : 'off'));
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [quiz, setQuiz] = useState<QuizState | null>(null);
   const [answerShown, setAnswerShown] = useState(false);
+  // 完整文档（含 updatedAt）放 ref，避免每次按键触发无关重渲染
+  const docRef = useRef<ProgressDoc>(initialDoc);
+  const pusherRef = useRef(createDebouncedPusher());
 
   useEffect(() => {
     let cancelled = false;
     try {
       if (sessionStorage.getItem(SESSION_KEY) !== PASS_DIGEST) return;
+      // 开了云同步却没有明文口令（旧会话只有摘要）时，退回密码页，否则 Worker 无法鉴权
+      if (syncEnabled() && !readAuthPassword()) {
+        sessionStorage.removeItem(SESSION_KEY);
+        return;
+      }
     } catch {
       return;
     }
@@ -246,6 +262,82 @@ export default function PracticeApp() {
       cancelled = true;
     };
   }, []);
+
+  // 进入练习后拉远端；标签页重新可见 / 网络恢复时再同步；前台定时轮询
+  useEffect(() => {
+    if (!data || !syncEnabled()) {
+      if (!syncEnabled()) setSyncUi('off');
+      return;
+    }
+
+    const password = readAuthPassword();
+    if (!password) {
+      // 只有摘要会话、没有明文口令：无法调 Worker，仍用本地进度
+      setSyncUi('error');
+      return;
+    }
+
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const abort = new AbortController();
+
+    async function runSync() {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      setSyncUi('syncing');
+      try {
+        const merged = await syncNow(password, docRef.current, abort.signal);
+        if (cancelled) return;
+        docRef.current = merged;
+        setProgress(merged.items);
+        setSyncUi('ok');
+      } catch {
+        if (!cancelled) setSyncUi('error');
+      }
+    }
+
+    function startPoll() {
+      stopPoll();
+      pollTimer = setInterval(() => {
+        void runSync();
+      }, SYNC_POLL_MS);
+    }
+
+    function stopPoll() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function onVisibility() {
+      if (document.visibilityState === 'visible') {
+        void runSync();
+        startPoll();
+      } else {
+        // 后台停轮询，避免隐藏标签页空烧请求
+        stopPoll();
+        pusherRef.current.flush();
+      }
+    }
+
+    function onOnline() {
+      void runSync();
+    }
+
+    void runSync();
+    if (document.visibilityState === 'visible') startPoll();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      cancelled = true;
+      abort.abort();
+      stopPoll();
+      pusherRef.current.cancel();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [data]);
 
   const qas = useMemo(
     () => (data ? filterQAs(data, chapterId, query) : []),
@@ -268,13 +360,12 @@ export default function PracticeApp() {
 
   function updateStatus(chId: number, num: number, status: Status) {
     setProgress((prev) => {
-      const next = { ...prev, [statusKey(chId, num)]: status };
-      try {
-        localStorage.setItem(PROGRESS_KEY, JSON.stringify(next));
-      } catch {
-        /* 写不进就只留在这次会话的内存里 */
-      }
-      return next;
+      const items = { ...prev, [statusKey(chId, num)]: status };
+      const doc: ProgressDoc = { updatedAt: Date.now(), items };
+      docRef.current = doc;
+      saveLocalDoc(doc);
+      pusherRef.current.schedule(readAuthPassword(), doc);
+      return items;
     });
   }
 
@@ -353,7 +444,7 @@ export default function PracticeApp() {
             );
           })}
         </div>
-        <div className="sidebar-footer">进度只存在这台浏览器里。</div>
+        <div className="sidebar-footer">{syncFooterText(syncUi)}</div>
       </aside>
       <button
         type="button"
@@ -451,6 +542,21 @@ export default function PracticeApp() {
       </div>
     </div>
   );
+}
+
+function syncFooterText(syncUi: SyncUi) {
+  switch (syncUi) {
+    case 'off':
+      return '进度保存在本机浏览器（未配置云同步）。';
+    case 'syncing':
+      return '正在与云端同步进度…';
+    case 'ok':
+      return '进度已同步到云端，多设备共用。';
+    case 'error':
+      return '云同步暂时失败，本机进度仍可用；可重新输入密码后再试。';
+    default:
+      return '';
+  }
 }
 
 function countProgress(data: PracticeData, progress: Record<string, Status>) {
@@ -650,7 +756,7 @@ function StatsView({
     <>
       <div className="content-header">
         <h2>学习统计</h2>
-        <p>总体背诵进度（数据保存在本机浏览器）</p>
+        <p>总体背诵进度（本机缓存{syncEnabled() ? '，并同步到云端' : ''}）</p>
       </div>
       <div className="stats-grid">
         <div className="stat-card">

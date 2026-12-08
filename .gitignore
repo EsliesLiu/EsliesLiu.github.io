@@ -4,3 +4,6 @@ dist/
 .obsidian/
 .DS_Store
 .vite/
+.env
+.env.local
+workers/practice-progress/.dev.vars

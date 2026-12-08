@@ -32,6 +32,9 @@ jobs:
         run: npm run check
       - name: Build
         run: npm run build
+        env:
+          # 案例练习多设备同步；未配置 Variables 时为空，页面仍只用 localStorage
+          PUBLIC_PRACTICE_SYNC_URL: ${{ vars.PUBLIC_PRACTICE_SYNC_URL }}
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

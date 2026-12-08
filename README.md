@@ -54,6 +54,10 @@ draft: false
 
 站点地址是 `https://esliesliu.github.io/`。
 
+## 案例练习进度同步（可选）
+
+`/practice/` 默认把掌握进度写在浏览器 `localStorage`。若要多设备同步，部署 `workers/practice-progress`（Cloudflare Worker + KV），并在根目录 `.env` 设置 `PUBLIC_PRACTICE_SYNC_URL`。步骤见该目录 README。
+
 ## 动效
 
 [React Bits](https://reactbits.dev/get-started/introduction) 的源码在 `src/components` 里，只用在首页：粒子背景、名字进场、身份那一行、文章卡片。正文页不加 WebGL。
