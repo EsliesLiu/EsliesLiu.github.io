@@ -14,10 +14,17 @@ const PROGRESS_KEY = 'practice_progress';
 const META_KEY = 'practice_progress_meta';
 const AUTH_KEY = 'practice_sync_auth';
 
-/** 未配置则不同步远端，行为与纯 localStorage 一致 */
+/**
+ * 线上默认直连已部署的 Worker。
+ * PUBLIC_* 会在构建时写死进包：本地靠 .env，CI 若没配 Variables 就会变成空串，
+ * 所以这里保留站点默认地址，避免 Pages 构建漏配后静默退回纯 localStorage。
+ */
+const DEFAULT_SYNC_URL = 'https://practice-progress.zisi941117.workers.dev';
+
 export function syncBaseUrl(): string {
   const raw = import.meta.env.PUBLIC_PRACTICE_SYNC_URL;
-  return typeof raw === 'string' ? raw.replace(/\/$/, '') : '';
+  const fromEnv = typeof raw === 'string' ? raw.trim() : '';
+  return (fromEnv || DEFAULT_SYNC_URL).replace(/\/$/, '');
 }
 
 export function syncEnabled(): boolean {

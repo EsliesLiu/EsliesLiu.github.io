@@ -18,6 +18,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 变量若建在 Environment「github-pages」下，必须在本 job 声明 environment，
+    # 否则 ${{ vars.* }} 读不到，PUBLIC_PRACTICE_SYNC_URL 会打成空串。
+    environment: github-pages
     steps:
       - name: Checkout
         uses: actions/checkout@v4
