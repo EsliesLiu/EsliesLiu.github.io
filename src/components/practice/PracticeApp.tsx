@@ -65,8 +65,6 @@ interface QuizState {
 const SESSION_KEY = 'practice_unlock';
 /** 口令的 SHA-256。源码里只留摘要，对不上就不会去拉题库。 */
 const PASS_DIGEST = 'e6b1481390ce1021a071af8be8fbb5f3dcbe2748a5fbd28cbf6252295f979633';
-/** 前台标签页定时拉远端的间隔；后台暂停以省电 */
-const SYNC_POLL_MS = 30_000;
 
 function statusKey(chId: number, num: number) {
   return `${chId}_${num}`;
@@ -263,7 +261,7 @@ export default function PracticeApp() {
     };
   }, []);
 
-  // 进入练习后拉远端；标签页重新可见 / 网络恢复时再同步；前台定时轮询
+  // 进入时拉一次远端合并；之后只在点击改状态时 debounce 推送，不再定时轮询
   useEffect(() => {
     if (!data || !syncEnabled()) {
       if (!syncEnabled()) setSyncUi('off');
@@ -278,64 +276,31 @@ export default function PracticeApp() {
     }
 
     let cancelled = false;
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
     const abort = new AbortController();
 
-    async function runSync() {
-      if (cancelled || document.visibilityState === 'hidden') return;
-      setSyncUi('syncing');
-      try {
-        const merged = await syncNow(password, docRef.current, abort.signal);
+    setSyncUi('syncing');
+    void syncNow(password, docRef.current, abort.signal)
+      .then((merged) => {
         if (cancelled) return;
         docRef.current = merged;
         setProgress(merged.items);
         setSyncUi('ok');
-      } catch {
+      })
+      .catch(() => {
         if (!cancelled) setSyncUi('error');
-      }
-    }
+      });
 
-    function startPoll() {
-      stopPoll();
-      pollTimer = setInterval(() => {
-        void runSync();
-      }, SYNC_POLL_MS);
-    }
-
-    function stopPoll() {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-    }
-
+    // 切走页面前冲掉未发出的 debounce，避免丢最后一次点击
     function onVisibility() {
-      if (document.visibilityState === 'visible') {
-        void runSync();
-        startPoll();
-      } else {
-        // 后台停轮询，避免隐藏标签页空烧请求
-        stopPoll();
-        pusherRef.current.flush();
-      }
+      if (document.visibilityState === 'hidden') pusherRef.current.flush();
     }
-
-    function onOnline() {
-      void runSync();
-    }
-
-    void runSync();
-    if (document.visibilityState === 'visible') startPoll();
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('online', onOnline);
 
     return () => {
       cancelled = true;
       abort.abort();
-      stopPoll();
       pusherRef.current.cancel();
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('online', onOnline);
     };
   }, [data]);
 
@@ -551,7 +516,7 @@ function syncFooterText(syncUi: SyncUi) {
     case 'syncing':
       return '正在与云端同步进度…';
     case 'ok':
-      return '进度已同步到云端，多设备共用。';
+      return '已接云端：进入时拉取，改状态时上传。';
     case 'error':
       return '云同步暂时失败，本机进度仍可用；可重新输入密码后再试。';
     default:
